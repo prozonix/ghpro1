@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Moto Rush - White Wheels</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #1a1a1a;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none;
+        }
+        canvas {
+            display: block;
+        }
+        .ui-overlay {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            pointer-events: none;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+        }
+        .controls-hint {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            color: rgba(255, 255, 255, 0.6);
+            font-size: 0.9rem;
+            pointer-events: none;
+        }
+        .mobile-controls {
+            position: absolute;
+            bottom: 30px;
+            left: 0;
+            right: 0;
+            display: flex;
+            justify-content: space-between;
+            padding: 0 30px;
+            display: none; 
+        }
+        .btn {
+            width: 70px;
+            height: 70px;
+            background: rgba(255, 255, 255, 0.2);
+            border: 2px solid rgba(255, 255, 255, 0.4);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 24px;
+            color: white;
+            user-select: none;
+            touch-action: none;
+        }
+        .btn:active {
+            background: rgba(255, 255, 255, 0.4);
+        }
+        .action-btn {
+            pointer-events: auto;
+            background: #e11d48;
+            padding: 12px 24px;
+            border-radius: 8px;
+            cursor: pointer;
+            margin-top: 15px;
+            display: inline-block;
+            font-weight: bold;
+            transition: transform 0.1s;
+        }
+        .action-btn:active {
+            transform: scale(0.95);
+        }
+        .action-btn.win {
+            background: #10b981;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="ui-overlay">
+        <h1 class="text-3xl font-bold italic text-rose-500">MOTO RUSH</h1>
+        <div class="text-xl font-semibold text-yellow-400">LEVEL <span id="level-val">1</span></div>
+        <div class="text-lg mt-1">Goal: <span id="score-val">0</span> / <span id="goal-val">1000</span>m</div>
+        
+        <div id="game-over-msg" class="hidden mt-4">
+            <div id="status-text" class="text-3xl font-black">WRECKED!</div>
+            <div id="restart-btn" class="action-btn" onclick="resetGame()">Try Again</div>
+            <div id="next-btn" class="action-btn win hidden" onclick="nextLevel()">Next Level</div>
+        </div>
+    </div>
+
+    <div class="controls-hint hidden md:block">
+        Use Arrow Keys or WASD to Drive and Lean
+    </div>
+
+    <div class="mobile-controls" id="mobile-ui">
+        <div class="flex gap-4">
+            <div class="btn" id="btn-left">⬅️</div>
+            <div class="btn" id="btn-right">➡️</div>
+        </div>
+        <div class="flex gap-4">
+            <div class="btn" id="btn-up">🚀</div>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreEl = document.getElementById('score-val');
+        const goalEl = document.getElementById('goal-val');
+        const levelEl = document.getElementById('level-val');
+        const gameOverMsg = document.getElementById('game-over-msg');
+        const statusText = document.getElementById('status-text');
+        const restartBtn = document.getElementById('restart-btn');
+        const nextBtn = document.getElementById('next-btn');
+        const mobileUI = document.getElementById('mobile-ui');
+
+        let width, height;
+        let isGameOver = false;
+        let won = false;
+        let currentLevel = 1;
+
+        // Level Configs
+        const getLevelGoal = (lvl) => 1000 + (lvl - 1) * 500;
+        const getLevelBumpFrequency = (lvl) => Math.max(8, 22 - (lvl * 2));
+        const getBridgeChance = (lvl) => 0.05 + (lvl * 0.03);
+
+        // Physics Constants
+        const GRAVITY = 0.25;
+        const FRICTION = 0.985;
+        const AIR_RESISTANCE = 0.992; 
+        const ROTATION_STRENGTH = 0.0035; 
+        const ROTATION_DAMPING = 0.92; 
+
+        const bike = {
+            x: 100, y: 0, vx: 0, vy: 0, angle: 0, vAngle: 0, wheelRadius: 15, grounded: false, dead: false
+        };
+
+        let terrain = [];
+        const terrainStep = 45;
+        let cameraX = 0;
+        const keys = {};
+
+        window.addEventListener('keydown', e => keys[e.code] = true);
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        if ('ontouchstart' in window) {
+            mobileUI.style.display = 'flex';
+            const setupBtn = (id, key) => {
+                const btn = document.getElementById(id);
+                btn.addEventListener('touchstart', (e) => { e.preventDefault(); keys[key] = true; });
+                btn.addEventListener('touchend', (e) => { e.preventDefault(); keys[key] = false; });
+            };
+            setupBtn('btn-left', 'ArrowLeft');
+            setupBtn('btn-right', 'ArrowRight');
+            setupBtn('btn-up', 'ArrowUp');
+        }
+
+        function initTerrain() {
+            terrain = [];
+            let baseY = height ? height * 0.7 : 450;
+            const goalX = getLevelGoal(currentLevel) * 10;
+            const numPoints = Math.ceil(goalX / terrainStep) + 50;
+            const bumpFreq = getLevelBumpFrequency(currentLevel);
+            const randomness = currentLevel * 8;
+            
+            let lastY = baseY;
+            let bridgeRemaining = 0;
+
+            for (let i = 0; i < numPoints; i++) {
+                lastY += (Math.random() - 0.5) * randomness;
+                lastY = Math.max(height * 0.45, Math.min(height * 0.85, lastY));
+
+                let type = 'ground';
+                let yOffset = 0;
+
+                if (bridgeRemaining > 0) {
+                    type = 'bridge';
+                    bridgeRemaining--;
+                } else if (i > 15 && Math.random() < getBridgeChance(currentLevel) && i % 5 !== 0) {
+                    type = 'bridge';
+                    bridgeRemaining = 3 + Math.floor(Math.random() * currentLevel);
+                } else if (i > 10 && i % bumpFreq === 0) {
+                    yOffset = -(30 + currentLevel * 10);
+                }
+
+                terrain.push({ 
+                    x: i * terrainStep, 
+                    y: lastY + yOffset,
+                    type: type
+                });
+            }
+        }
+
+        function getTerrainY(x) {
+            const index = Math.floor(x / terrainStep);
+            if (!terrain || terrain.length === 0) return 450;
+            if (index < 0) return terrain[0].y;
+            if (index >= terrain.length - 1) return terrain[terrain.length - 1].y;
+            
+            const p1 = terrain[index];
+            const p2 = terrain[index + 1];
+            const t = (x - p1.x) / (p2.x - p1.x);
+            return p1.y + (p2.y - p1.y) * t;
+        }
+
+        function getTerrainAngle(x) {
+            const y1 = getTerrainY(x - 5);
+            const y2 = getTerrainY(x + 5);
+            return Math.atan2(y2 - y1, 10);
+        }
+
+        function resetGame() {
+            initTerrain();
+            bike.x = 100;
+            bike.y = getTerrainY(100) - 50;
+            bike.vx = 0;
+            bike.vy = 0;
+            bike.angle = 0;
+            bike.vAngle = 0;
+            bike.dead = false;
+            won = false;
+            cameraX = 0;
+            isGameOver = false;
+            
+            levelEl.innerText = currentLevel;
+            goalEl.innerText = getLevelGoal(currentLevel);
+            gameOverMsg.classList.add('hidden');
+            nextBtn.classList.add('hidden');
+            restartBtn.classList.remove('hidden');
+        }
+
+        function nextLevel() {
+            if (currentLevel < 5) {
+                currentLevel++;
+            } else {
+                currentLevel = 1;
+            }
+            resetGame();
+        }
+
+        function resize() {
+            width = canvas.width = window.innerWidth;
+            height = canvas.height = window.innerHeight;
+            resetGame();
+        }
+
+        function update() {
+            if (bike.dead || won) {
+                if (!isGameOver) {
+                    isGameOver = true;
+                    gameOverMsg.classList.remove('hidden');
+                    if (won) {
+                        statusText.innerText = currentLevel >= 5 ? "CHAMPION!" : "LEVEL CLEAR!";
+                        statusText.className = "text-3xl font-black text-green-400";
+                        restartBtn.classList.add('hidden');
+                        nextBtn.classList.remove('hidden');
+                        nextBtn.innerText = currentLevel >= 5 ? "Play Again" : "Next Level";
+                    } else {
+                        statusText.innerText = "WRECKED!";
+                        statusText.className = "text-3xl font-black text-red-500";
+                    }
+                }
+                return;
+            }
+
+            const goalX = getLevelGoal(currentLevel) * 10;
+            if (bike.x >= goalX) won = true;
+
+            if (keys['ArrowUp'] || keys['KeyW']) {
+                bike.vx += Math.cos(bike.angle) * 0.42;
+                bike.vy += Math.sin(bike.angle) * 0.42;
+            }
+            if (keys['ArrowDown'] || keys['KeyS']) bike.vx *= 0.92;
+            
+            if (keys['ArrowLeft'] || keys['KeyA']) bike.vAngle -= ROTATION_STRENGTH;
+            if (keys['ArrowRight'] || keys['KeyD']) bike.vAngle += ROTATION_STRENGTH;
+
+            bike.vy += GRAVITY;
+            bike.vx *= bike.grounded ? FRICTION : AIR_RESISTANCE;
+            bike.vy *= bike.grounded ? FRICTION : AIR_RESISTANCE;
+            bike.vAngle *= ROTATION_DAMPING;
+
+            bike.x += bike.vx;
+            bike.y += bike.vy;
+            bike.angle += bike.vAngle;
+
+            const groundY = getTerrainY(bike.x);
+            const groundAngle = getTerrainAngle(bike.x);
+            
+            const headX = bike.x - Math.sin(bike.angle) * 20;
+            const headY = bike.y - Math.cos(bike.angle) * 20;
+            if (headY > getTerrainY(headX) + 12) bike.dead = true;
+
+            if (bike.y + bike.wheelRadius > groundY) {
+                bike.y = groundY - bike.wheelRadius;
+                let angleDiff = groundAngle - bike.angle;
+                while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+                while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+                
+                bike.vAngle += angleDiff * 0.12;
+                bike.vy = 0;
+                bike.grounded = true;
+                bike.vx -= Math.sin(groundAngle) * 0.28;
+            } else {
+                bike.grounded = false;
+                bike.vy += 0.05;
+            }
+
+            if (bike.y > height + 200) bike.dead = true;
+
+            cameraX += (bike.x - cameraX - width * 0.3) * 0.08;
+            scoreEl.innerText = Math.min(getLevelGoal(currentLevel), Math.floor(bike.x / 10));
+        }
+
+        function drawBike() {
+            ctx.save();
+            ctx.translate(bike.x - cameraX, bike.y);
+            ctx.rotate(bike.angle);
+
+            // Bike Body
+            ctx.fillStyle = bike.dead ? '#444' : '#f43f5e';
+            ctx.beginPath();
+            if (ctx.roundRect) ctx.roundRect(-25, -15, 50, 15, 6);
+            else ctx.rect(-25, -15, 50, 15);
+            ctx.fill();
+
+            // Seat/Tank
+            ctx.fillStyle = '#171717';
+            ctx.beginPath();
+            if (ctx.roundRect) ctx.roundRect(-12, -22, 22, 10, 4);
+            else ctx.rect(-12, -22, 22, 10);
+            ctx.fill();
+
+            // Rider Head
+            ctx.fillStyle = '#fbbf24';
+            ctx.beginPath();
+            ctx.arc(2, -38, 9, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#171717';
+            ctx.beginPath();
+            ctx.arc(6, -38, 5, -Math.PI/2, Math.PI/2);
+            ctx.fill();
+
+            const drawWheel = (ox) => {
+                ctx.save();
+                ctx.translate(ox, 5);
+                ctx.rotate(bike.x * 0.08); 
+                
+                // Outer Tire
+                ctx.strokeStyle = '#262626';
+                ctx.lineWidth = 5;
+                ctx.beginPath();
+                ctx.arc(0, 0, bike.wheelRadius, 0, Math.PI * 2);
+                ctx.stroke();
+
+                // INNER WHEEL / RIMS - Changed to White
+                ctx.fillStyle = '#ffffff';
+                ctx.beginPath();
+                ctx.arc(0, 0, bike.wheelRadius - 3, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Spokes effect
+                ctx.strokeStyle = '#d4d4d4';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(-bike.wheelRadius + 4, 0);
+                ctx.lineTo(bike.wheelRadius - 4, 0);
+                ctx.moveTo(0, -bike.wheelRadius + 4);
+                ctx.lineTo(0, bike.wheelRadius - 4);
+                ctx.stroke();
+
+                ctx.restore();
+            };
+            drawWheel(-22);
+            drawWheel(22);
+            ctx.restore();
+        }
+
+        function drawTerrain() {
+            if (terrain.length < 2) return;
+
+            const startIdx = Math.max(0, Math.floor((cameraX - 400) / terrainStep));
+            const endIdx = startIdx + Math.ceil(width / terrainStep) + 15;
+
+            ctx.beginPath();
+            ctx.moveTo(terrain[startIdx].x - cameraX, height);
+            for (let i = startIdx; i < endIdx && i < terrain.length; i++) {
+                const p = terrain[i];
+                if (p.type === 'ground') {
+                    ctx.lineTo(p.x - cameraX, p.y);
+                } else {
+                    ctx.lineTo(p.x - cameraX, height);
+                    if (i + 1 < terrain.length && terrain[i+1].type === 'ground') {
+                        ctx.moveTo(terrain[i+1].x - cameraX, height);
+                    }
+                }
+            }
+            
+            const lastGround = terrain[Math.min(endIdx, terrain.length - 1)];
+            ctx.lineTo(lastGround.x - cameraX, height);
+            
+            const grad = ctx.createLinearGradient(0, height * 0.5, 0, height);
+            grad.addColorStop(0, '#10b981');
+            grad.addColorStop(1, '#064e3b');
+            ctx.fillStyle = grad;
+            ctx.fill();
+
+            ctx.strokeStyle = '#78350f';
+            ctx.lineWidth = 8;
+            ctx.lineCap = 'round';
+            for (let i = startIdx; i < endIdx && i < terrain.length - 1; i++) {
+                const p1 = terrain[i];
+                const p2 = terrain[i+1];
+                if (p1.type === 'bridge' || p2.type === 'bridge') {
+                    ctx.beginPath();
+                    ctx.moveTo(p1.x - cameraX, p1.y);
+                    ctx.lineTo(p2.x - cameraX, p2.y);
+                    ctx.stroke();
+                    
+                    ctx.lineWidth = 3;
+                    ctx.beginPath();
+                    ctx.moveTo(p1.x - cameraX, p1.y);
+                    ctx.lineTo(p1.x - cameraX, p1.y + 20);
+                    ctx.stroke();
+                    ctx.lineWidth = 8;
+                }
+            }
+
+            const goalX = getLevelGoal(currentLevel) * 10;
+            if (goalX - cameraX < width + 100) {
+                const fx = goalX - cameraX;
+                const fy = getTerrainY(goalX);
+                ctx.fillStyle = 'white';
+                ctx.fillRect(fx, fy - 150, 40, 150);
+                ctx.fillStyle = 'black';
+                for(let row=0; row<10; row++) {
+                    for(let col=0; col<2; col++) {
+                        if((row+col)%2 === 0) ctx.fillRect(fx + col*20, fy - 150 + row*15, 20, 15);
+                    }
+                }
+            }
+        }
+
+        function drawBackground() {
+            ctx.fillStyle = '#262626';
+            const spacing = 500;
+            for (let i = -1; i < 5; i++) {
+                const x = ((i * spacing - cameraX * 0.15) % (width + spacing)) + (cameraX * 0.15 < 0 ? -spacing : 0);
+                ctx.beginPath();
+                ctx.moveTo(x - 300, height);
+                ctx.lineTo(x, height - 300 - (i % 2 * 100));
+                ctx.lineTo(x + 300, height);
+                ctx.fill();
+            }
+        }
+
+        function loop() {
+            ctx.clearRect(0, 0, width, height);
+            drawBackground();
+            update();
+            drawTerrain();
+            drawBike();
+            requestAnimationFrame(loop);
+        }
+
+        window.addEventListener('resize', resize);
+        window.onload = () => {
+            resize();
+            loop();
+        };
+    </script>
+</body>
+</html>
